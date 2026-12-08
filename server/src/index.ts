@@ -1,35 +1,37 @@
-import { createServer } from 'node:http';
+import express from 'express';
 import { createRequestHandler } from './app.ts';
 import { loadConfig } from './config.ts';
 import { warmupInnertube } from './lib/innertube.ts';
 
 const config = loadConfig();
-const handler = createRequestHandler(config);
+const app = express();
+app.disable('x-powered-by');
+app.use(createRequestHandler(config));
 
-const server = createServer((req, res) => {
-  void handler(req, res);
-});
+export default app;
 
-server.keepAliveTimeout = 65_000;
-server.headersTimeout = 66_000;
-
-server.listen(config.port, config.host, () => {
-  console.log(
-    `[intent-server] listening on http://${config.host}:${config.port}`,
-  );
-  // Pre-warm Innertube session asynchronously so first user request is fast
-  void warmupInnertube(config.youtubeCookie).catch((err: unknown) => {
-    console.error('[intent-server] warmup failed:', err);
+if (!process.env.VERCEL) {
+  const server = app.listen(config.port, config.host, () => {
+    console.log(
+      `[intent-server] listening on http://${config.host}:${config.port}`,
+    );
+    // Pre-warm Innertube so the first local request can reuse its session.
+    void warmupInnertube(config.youtubeCookie).catch((err: unknown) => {
+      console.error('[intent-server] warmup failed:', err);
+    });
   });
-});
 
-function shutdown(signal: string): void {
-  console.log(`[intent-server] received ${signal}, shutting down...`);
-  server.close(() => {
-    process.exit(0);
-  });
-  setTimeout(() => process.exit(1), 5000).unref();
+  server.keepAliveTimeout = 65_000;
+  server.headersTimeout = 66_000;
+
+  function shutdown(signal: string): void {
+    console.log(`[intent-server] received ${signal}, shutting down...`);
+    server.close(() => {
+      process.exit(0);
+    });
+    setTimeout(() => process.exit(1), 5000).unref();
+  }
+
+  process.on('SIGINT', () => shutdown('SIGINT'));
+  process.on('SIGTERM', () => shutdown('SIGTERM'));
 }
-
-process.on('SIGINT', () => shutdown('SIGINT'));
-process.on('SIGTERM', () => shutdown('SIGTERM'));

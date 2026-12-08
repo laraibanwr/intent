@@ -4,22 +4,26 @@ import { handleMediaProxy } from './proxy/mediaProxy.ts';
 import { fetchAndRewriteUpstreamPlaylist } from './services/hlsPlaylist.ts';
 import { YouTubeBackendService } from './services/youtubeService.ts';
 
-function resolveCorsOrigin(
+function setCorsHeaders(
   req: IncomingMessage,
-  configured: string,
-): string {
-  if (configured === '*') {
-    return '*';
+  res: ServerResponse,
+  allowed: ServerConfig['corsOrigins'],
+): void {
+  if (allowed === '*') {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+  } else {
+    res.setHeader('Vary', 'Origin');
+    const origin = req.headers.origin?.replace(/\/+$/, '');
+    if (origin && allowed.has(origin)) {
+      res.setHeader('Access-Control-Allow-Origin', origin);
+    }
   }
-  const reqOrigin = req.headers.origin;
-  const allowed = configured
-    .split(',')
-    .map((o) => o.trim())
-    .filter(Boolean);
-  if (reqOrigin && allowed.includes(reqOrigin)) {
-    return reqOrigin;
-  }
-  return allowed[0] ?? '*';
+
+  res.setHeader('Access-Control-Allow-Methods', 'GET, HEAD, OPTIONS');
+  res.setHeader(
+    'Access-Control-Allow-Headers',
+    'Content-Type, Range, Authorization',
+  );
 }
 
 function resolveProxyOrigin(
@@ -46,13 +50,9 @@ function sendJson(
   res: ServerResponse,
   status: number,
   body: unknown,
-  corsOrigin: string,
 ): void {
   res.writeHead(status, {
     'Content-Type': 'application/json; charset=utf-8',
-    'Access-Control-Allow-Origin': corsOrigin,
-    'Access-Control-Allow-Methods': 'GET, HEAD, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type, Range, Authorization',
     'Cache-Control': 'no-store',
   });
   res.end(JSON.stringify(body));
@@ -65,13 +65,10 @@ export function createRequestHandler(config: ServerConfig) {
     req: IncomingMessage,
     res: ServerResponse,
   ): Promise<void> => {
-    const corsOrigin = resolveCorsOrigin(req, config.corsOrigin);
+    setCorsHeaders(req, res, config.corsOrigins);
 
     if (req.method === 'OPTIONS') {
       res.writeHead(204, {
-        'Access-Control-Allow-Origin': corsOrigin,
-        'Access-Control-Allow-Methods': 'GET, HEAD, OPTIONS',
-        'Access-Control-Allow-Headers': 'Content-Type, Range, Authorization',
         'Access-Control-Max-Age': '86400',
       });
       res.end();
@@ -79,26 +76,23 @@ export function createRequestHandler(config: ServerConfig) {
     }
 
     if (req.method !== 'GET' && req.method !== 'HEAD') {
-      sendJson(res, 405, { error: 'Method not allowed' }, corsOrigin);
+      sendJson(res, 405, { error: 'Method not allowed' });
       return;
     }
 
-    const parsedUrl = new URL(
-      req.url ?? '/',
-      `http://${req.headers.host ?? 'localhost'}`,
-    );
-    const pathname = parsedUrl.pathname;
-
     try {
+      const parsedUrl = new URL(req.url ?? '/', 'http://localhost');
+      const pathname = parsedUrl.pathname;
+
       if (pathname === '/health') {
-        sendJson(res, 200, { ok: true, service: 'intent-server' }, corsOrigin);
+        sendJson(res, 200, { ok: true, service: 'intent-server' });
         return;
       }
 
       if (pathname === '/proxy') {
         const target = parsedUrl.searchParams.get('url') ?? '';
         const isSubtitle = parsedUrl.searchParams.get('kind') === 'vtt';
-        await handleMediaProxy(req, res, target, corsOrigin, isSubtitle);
+        await handleMediaProxy(req, res, target, isSubtitle);
         return;
       }
 
@@ -114,15 +108,11 @@ export function createRequestHandler(config: ServerConfig) {
             res,
             rewritten.status,
             { error: 'Upstream HLS playlist unavailable' },
-            corsOrigin,
           );
           return;
         }
         res.writeHead(200, {
           'Content-Type': 'application/vnd.apple.mpegurl; charset=utf-8',
-          'Access-Control-Allow-Origin': corsOrigin,
-          'Access-Control-Allow-Methods': 'GET, HEAD, OPTIONS',
-          'Access-Control-Allow-Headers': 'Content-Type, Range, Authorization',
           'Cache-Control': 'no-store',
         });
         res.end(req.method === 'HEAD' ? undefined : rewritten.body);
@@ -134,7 +124,7 @@ export function createRequestHandler(config: ServerConfig) {
           pathname.slice('/hls/'.length, -'/master.m3u8'.length),
         ).trim();
         if (!videoId) {
-          sendJson(res, 400, { error: 'Missing video id' }, corsOrigin);
+          sendJson(res, 400, { error: 'Missing video id' });
           return;
         }
         const proxyOrigin = resolveProxyOrigin(req, config);
@@ -147,15 +137,11 @@ export function createRequestHandler(config: ServerConfig) {
             res,
             404,
             { error: 'No HLS manifest available for this video' },
-            corsOrigin,
           );
           return;
         }
         res.writeHead(200, {
           'Content-Type': 'application/vnd.apple.mpegurl; charset=utf-8',
-          'Access-Control-Allow-Origin': corsOrigin,
-          'Access-Control-Allow-Methods': 'GET, HEAD, OPTIONS',
-          'Access-Control-Allow-Headers': 'Content-Type, Range, Authorization',
           'Cache-Control': 'no-store',
         });
         res.end(req.method === 'HEAD' ? undefined : manifest);
@@ -165,7 +151,7 @@ export function createRequestHandler(config: ServerConfig) {
       if (pathname === '/suggestions') {
         const query = parsedUrl.searchParams.get('query') ?? '';
         const suggestions = await youtube.getSuggestions(query);
-        sendJson(res, 200, suggestions, corsOrigin);
+        sendJson(res, 200, suggestions);
         return;
       }
 
@@ -173,7 +159,7 @@ export function createRequestHandler(config: ServerConfig) {
         const query = parsedUrl.searchParams.get('q') ?? '';
         const region = parsedUrl.searchParams.get('region') ?? undefined;
         const result = await youtube.searchVideos(query, null, region);
-        sendJson(res, 200, result, corsOrigin);
+        sendJson(res, 200, result);
         return;
       }
 
@@ -182,7 +168,7 @@ export function createRequestHandler(config: ServerConfig) {
         const nextpage = parsedUrl.searchParams.get('nextpage');
         const region = parsedUrl.searchParams.get('region') ?? undefined;
         const result = await youtube.searchVideos(query, nextpage, region);
-        sendJson(res, 200, result, corsOrigin);
+        sendJson(res, 200, result);
         return;
       }
 
@@ -193,7 +179,7 @@ export function createRequestHandler(config: ServerConfig) {
           .map((s) => s.trim())
           .filter(Boolean);
         const languages = await youtube.getVideosAudioLanguages(ids);
-        sendJson(res, 200, { languages }, corsOrigin);
+        sendJson(res, 200, { languages });
         return;
       }
 
@@ -202,7 +188,7 @@ export function createRequestHandler(config: ServerConfig) {
           pathname.slice('/streams/'.length),
         ).trim();
         if (!videoId) {
-          sendJson(res, 400, { error: 'Missing video id' }, corsOrigin);
+          sendJson(res, 400, { error: 'Missing video id' });
           return;
         }
         const proxyOrigin = resolveProxyOrigin(req, config);
@@ -211,7 +197,7 @@ export function createRequestHandler(config: ServerConfig) {
           proxyOrigin,
           parsedUrl.searchParams.get('metadata') === 'deferred',
         );
-        sendJson(res, 200, detail, corsOrigin);
+        sendJson(res, 200, detail);
         return;
       }
 
@@ -220,11 +206,11 @@ export function createRequestHandler(config: ServerConfig) {
           pathname.slice('/comments/'.length),
         ).trim();
         if (!videoId) {
-          sendJson(res, 400, { error: 'Missing video id' }, corsOrigin);
+          sendJson(res, 400, { error: 'Missing video id' });
           return;
         }
         const comments = await youtube.getComments(videoId, null);
-        sendJson(res, 200, comments, corsOrigin);
+        sendJson(res, 200, comments);
         return;
       }
 
@@ -238,12 +224,11 @@ export function createRequestHandler(config: ServerConfig) {
             res,
             400,
             { error: 'Missing video id or nextpage token' },
-            corsOrigin,
           );
           return;
         }
         const comments = await youtube.getComments(videoId, nextpage);
-        sendJson(res, 200, comments, corsOrigin);
+        sendJson(res, 200, comments);
         return;
       }
 
@@ -252,7 +237,7 @@ export function createRequestHandler(config: ServerConfig) {
           pathname.slice('/channel/'.length),
         ).trim();
         if (!channelId) {
-          sendJson(res, 400, { error: 'Missing channel id' }, corsOrigin);
+          sendJson(res, 400, { error: 'Missing channel id' });
           return;
         }
         const region = parsedUrl.searchParams.get('region') ?? undefined;
@@ -268,7 +253,7 @@ export function createRequestHandler(config: ServerConfig) {
           tab,
           sort,
         );
-        sendJson(res, 200, feed, corsOrigin);
+        sendJson(res, 200, feed);
         return;
       }
 
@@ -282,22 +267,21 @@ export function createRequestHandler(config: ServerConfig) {
             res,
             400,
             { error: 'Missing channel id or nextpage token' },
-            corsOrigin,
           );
           return;
         }
         const region = parsedUrl.searchParams.get('region') ?? undefined;
         const feed = await youtube.getChannel(channelId, nextpage, region);
-        sendJson(res, 200, feed, corsOrigin);
+        sendJson(res, 200, feed);
         return;
       }
 
-      sendJson(res, 404, { error: 'Not found' }, corsOrigin);
+      sendJson(res, 404, { error: 'Not found' });
     } catch (err: unknown) {
       const message =
         err instanceof Error ? err.message : 'Internal server error';
       if (!res.headersSent) {
-        sendJson(res, 500, { error: message, message }, corsOrigin);
+        sendJson(res, 500, { error: message, message });
       } else if (!res.writableEnded) {
         res.end();
       }

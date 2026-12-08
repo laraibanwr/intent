@@ -1,0 +1,13 @@
+{
+  "version": 2,
+  "regions": ["bom1"],
+  "rewrites": [{ "source": "/(.*)", "destination": "/api" }],
+  "framework": null,
+  "buildCommand": "npm run vercel-build",
+  "outputDirectory": "dist/public",
+  "functions": {
+    "api/index.ts": {
+      "includeFiles": "dist/vercel/yt-dlp/**"
+    }
+  }
+}

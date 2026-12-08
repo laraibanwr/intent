@@ -1,4 +1,7 @@
 import { execFile } from 'node:child_process';
+import { copyFile, mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { promisify } from 'node:util';
 import type {
   PipedAudioStream,
@@ -358,11 +361,14 @@ export async function extractVideoWithYtdlp(
 
   const args: string[] = [
     '-J',
+    '--ignore-config',
+    '--no-cache-dir',
+    '--skip-download',
     '--no-playlist',
     '--no-warnings',
     '--no-check-formats',
     '--js-runtimes',
-    'node',
+    `node:${process.execPath}`,
   ];
 
   if (options.potProviderUrl) {
@@ -372,19 +378,24 @@ export async function extractVideoWithYtdlp(
     );
   }
 
-  if (options.youtubeCookie) {
-    if (options.youtubeCookie.endsWith('.txt')) {
-      args.push('--cookies', options.youtubeCookie);
-    } else {
-      args.push('--add-header', `Cookie:${options.youtubeCookie}`);
-    }
-  }
-
-  args.push('--', `https://www.youtube.com/watch?v=${videoId}`);
-
+  const executable = process.env.VERCEL && process.platform === 'linux'
+    ? join(process.cwd(), 'dist', 'vercel', 'yt-dlp', 'yt-dlp_linux')
+    : 'yt-dlp';
+  let temporaryDirectory: string | undefined;
   let stdout: string;
   try {
-    const result = await execFileAsync('yt-dlp', args, {
+    if (options.youtubeCookie?.endsWith('.txt')) {
+      // yt-dlp saves the updated cookie jar back to the supplied path.
+      temporaryDirectory = await mkdtemp(join(tmpdir(), 'intent-ytdlp-'));
+      const cookiePath = join(temporaryDirectory, 'cookies.txt');
+      await copyFile(options.youtubeCookie, cookiePath);
+      args.push('--cookies', cookiePath);
+    } else if (options.youtubeCookie) {
+      args.push('--add-header', `Cookie:${options.youtubeCookie}`);
+    }
+
+    args.push('--', `https://www.youtube.com/watch?v=${videoId}`);
+    const result = await execFileAsync(executable, args, {
       timeout: YTDLP_TIMEOUT_MS,
       maxBuffer: YTDLP_MAX_BUFFER_BYTES,
       encoding: 'utf8',
@@ -398,6 +409,10 @@ export async function extractVideoWithYtdlp(
           ? err.message
           : 'yt-dlp execution failed.';
     throw new Error(detail || 'Failed to extract video streams.');
+  } finally {
+    if (temporaryDirectory) {
+      await rm(temporaryDirectory, { recursive: true, force: true });
+    }
   }
 
   const parsed: unknown = JSON.parse(stdout);

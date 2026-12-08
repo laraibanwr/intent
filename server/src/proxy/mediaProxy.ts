@@ -124,17 +124,6 @@ function parseContentRangeTotal(header: string | null): number | null {
   return Number.isFinite(total) && total > 0 ? total : null;
 }
 
-function buildCorsHeaders(corsOrigin: string): Record<string, string> {
-  return {
-    'Access-Control-Allow-Origin': corsOrigin,
-    'Access-Control-Allow-Methods': 'GET, HEAD, OPTIONS',
-    'Access-Control-Allow-Headers': 'Range, Content-Type',
-    'Access-Control-Expose-Headers':
-      'Content-Length, Content-Range, Accept-Ranges, Content-Type',
-    'Cross-Origin-Resource-Policy': 'cross-origin',
-  };
-}
-
 const FORWARDED_UPSTREAM_HEADERS = [
   'content-type',
   'content-length',
@@ -149,7 +138,6 @@ async function handleBoundedRangeGoogleVideo(
   req: IncomingMessage,
   res: ServerResponse,
   targetUrl: string,
-  corsOrigin: string,
   signal: AbortSignal,
 ): Promise<void> {
   const maxChunkBytes = getChunkSizeForUrl(targetUrl);
@@ -192,7 +180,6 @@ async function handleBoundedRangeGoogleVideo(
     }
 
     const headers: Record<string, string> = {
-      ...buildCorsHeaders(corsOrigin),
       'accept-ranges': 'bytes',
     };
     for (const name of FORWARDED_UPSTREAM_HEADERS) {
@@ -244,9 +231,7 @@ async function handleBoundedRangeGoogleVideo(
   }
 
   if (!firstRes.ok) {
-    const errHeaders: Record<string, string> = {
-      ...buildCorsHeaders(corsOrigin),
-    };
+    const errHeaders: Record<string, string> = {};
     const ct = firstRes.headers.get('content-type');
     if (ct) errHeaders['content-type'] = ct;
     res.writeHead(firstRes.status, errHeaders);
@@ -259,7 +244,6 @@ async function handleBoundedRangeGoogleVideo(
     firstRes.headers.get('content-range'),
   );
   const headers: Record<string, string> = {
-    ...buildCorsHeaders(corsOrigin),
     'accept-ranges': 'bytes',
     'content-type': firstRes.headers.get('content-type') || 'video/mp4',
   };
@@ -329,23 +313,27 @@ export async function handleMediaProxy(
   req: IncomingMessage,
   res: ServerResponse,
   targetUrl: string,
-  corsOrigin: string,
   isSubtitle: boolean,
 ): Promise<void> {
   if (!isAllowedUpstreamMediaUrl(targetUrl)) {
     res.writeHead(400, {
       'Content-Type': 'application/json',
-      'Access-Control-Allow-Origin': corsOrigin,
     });
     res.end(JSON.stringify({ error: 'Upstream URL host is not permitted.' }));
     return;
   }
 
+  res.setHeader(
+    'Access-Control-Expose-Headers',
+    'Content-Length, Content-Range, Accept-Ranges, Content-Type',
+  );
+  res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+
   const abortController = new AbortController();
   const onClose = (): void => {
     abortController.abort();
   };
-  req.once('close', onClose);
+  res.once('close', onClose);
 
   try {
     if (needsBoundedRangeSplit(targetUrl) && !isSubtitle) {
@@ -353,7 +341,6 @@ export async function handleMediaProxy(
         req,
         res,
         targetUrl,
-        corsOrigin,
         abortController.signal,
       );
       return;
@@ -372,9 +359,7 @@ export async function handleMediaProxy(
       signal: abortController.signal,
     });
 
-    const responseHeaders: Record<string, string> = {
-      ...buildCorsHeaders(corsOrigin),
-    };
+    const responseHeaders: Record<string, string> = {};
 
     for (const headerName of FORWARDED_UPSTREAM_HEADERS) {
       const value = upstreamResponse.headers.get(headerName);
@@ -411,11 +396,10 @@ export async function handleMediaProxy(
     if (!res.headersSent) {
       res.writeHead(502, {
         'Content-Type': 'application/json',
-        'Access-Control-Allow-Origin': corsOrigin,
       });
     }
     res.end(JSON.stringify({ error: message }));
   } finally {
-    req.off('close', onClose);
+    res.off('close', onClose);
   }
 }

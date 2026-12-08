@@ -1,7 +1,7 @@
 export interface ServerConfig {
   port: number;
   host: string;
-  corsOrigin: string;
+  corsOrigins: '*' | ReadonlySet<string>;
   publicBaseUrl: string | null;
   potProviderUrl: string | null;
   youtubeCookie: string | undefined;
@@ -23,11 +23,20 @@ export function loadConfig(): ServerConfig {
   const publicBase = process.env.PUBLIC_BASE_URL?.trim().replace(/\/+$/, '');
   const potProvider = process.env.POT_PROVIDER_URL?.trim().replace(/\/+$/, '');
   const cookie = process.env.YOUTUBE_COOKIE?.trim();
+  const corsOrigin = process.env.CORS_ORIGIN?.trim() || '*';
+  const corsOrigins =
+    corsOrigin === '*'
+      ? '*'
+      : new Set(
+          corsOrigin.split(',')
+            .map((origin) => origin.trim().replace(/\/+$/, ''))
+            .filter(Boolean),
+        );
 
   return {
     port: parsePositiveInt(process.env.PORT, 3001),
     host: process.env.HOST?.trim() || '0.0.0.0',
-    corsOrigin: process.env.CORS_ORIGIN?.trim() || '*',
+    corsOrigins,
     publicBaseUrl: publicBase || null,
     potProviderUrl: potProvider || null,
     youtubeCookie: cookie || undefined,
