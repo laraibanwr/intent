@@ -1,5 +1,14 @@
 import { execFile } from 'node:child_process';
-import { copyFile, mkdtemp, rm } from 'node:fs/promises';
+import { constants } from 'node:fs';
+import {
+  access,
+  chmod,
+  copyFile,
+  mkdtemp,
+  rename,
+  rm,
+  writeFile,
+} from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
@@ -14,6 +23,51 @@ const execFileAsync = promisify(execFile);
 const VIDEO_ID_PATTERN = /^[a-zA-Z0-9_-]{6,20}$/;
 const YTDLP_TIMEOUT_MS = 25_000;
 const YTDLP_MAX_BUFFER_BYTES = 32 * 1024 * 1024;
+const VERCEL_YTDLP_PATH = '/tmp/yt-dlp_linux';
+const VERCEL_YTDLP_URL =
+  'https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_linux';
+
+let vercelYtdlpDownload: Promise<void> | undefined;
+
+async function prepareVercelYtdlp(): Promise<void> {
+  try {
+    await access(VERCEL_YTDLP_PATH, constants.X_OK);
+    return;
+  } catch (error) {
+    if (!isRecord(error) || (error.code !== 'ENOENT' && error.code !== 'EACCES')) {
+      throw error;
+    }
+  }
+
+  const response = await fetch(VERCEL_YTDLP_URL, {
+    signal: AbortSignal.timeout(20_000),
+  });
+  if (!response.ok) {
+    throw new Error(`yt-dlp download failed with HTTP ${response.status}`);
+  }
+
+  const temporaryDirectory = await mkdtemp('/tmp/intent-ytdlp-download-');
+  try {
+    const temporaryBinary = join(temporaryDirectory, 'yt-dlp_linux');
+    await writeFile(temporaryBinary, Buffer.from(await response.arrayBuffer()));
+    await chmod(temporaryBinary, 0o755);
+    await rename(temporaryBinary, VERCEL_YTDLP_PATH);
+  } finally {
+    await rm(temporaryDirectory, { recursive: true, force: true });
+  }
+}
+
+async function resolveYtdlpExecutable(): Promise<string> {
+  if (!process.env.VERCEL) {
+    return 'yt-dlp';
+  }
+
+  vercelYtdlpDownload ??= prepareVercelYtdlp().finally(() => {
+    vercelYtdlpDownload = undefined;
+  });
+  await vercelYtdlpDownload;
+  return VERCEL_YTDLP_PATH;
+}
 
 interface RawYtdlpFormat {
   format_id?: unknown;
@@ -378,12 +432,10 @@ export async function extractVideoWithYtdlp(
     );
   }
 
-  const executable = process.env.VERCEL && process.platform === 'linux'
-    ? join(process.cwd(), 'dist', 'vercel', 'yt-dlp', 'yt-dlp_linux')
-    : 'yt-dlp';
   let temporaryDirectory: string | undefined;
   let stdout: string;
   try {
+    const executable = await resolveYtdlpExecutable();
     if (options.youtubeCookie?.endsWith('.txt')) {
       // yt-dlp saves the updated cookie jar back to the supplied path.
       temporaryDirectory = await mkdtemp(join(tmpdir(), 'intent-ytdlp-'));

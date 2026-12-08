@@ -6,8 +6,8 @@
   "buildCommand": "npm run vercel-build",
   "outputDirectory": "dist/public",
   "functions": {
-    "api/index.ts": {
-      "includeFiles": "dist/vercel/yt-dlp/**"
+    "api/**": {
+      "maxDuration": 30
     }
   }
 }

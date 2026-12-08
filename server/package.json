@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "node --watch --experimental-strip-types src/index.ts",
     "build": "tsc -p tsconfig.json",
-    "vercel-build": "npm run build && node scripts/prepare-vercel.mjs",
+    "vercel-build": "npm run build && mkdir -p dist/public && touch dist/public/.keep",
     "start": "node dist/index.js"
   },
   "dependencies": {
